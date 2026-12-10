@@ -8,6 +8,7 @@ const { manejarNotificacionPG } = require("./handlers/pgHandler");
 const { manejarMensajeUbicacion } = require("./handlers/ubicacionHandler");
 
 const PORT = process.env.WS_PORT || 8081;
+const HEARTBEAT_INTERVAL_MS = 20000;
 
 const wss = new WebSocket.Server({ port: PORT }, () => {
   console.log(`\n🚀 Servidor WebSocket corriendo en ws://localhost:${PORT}`);
@@ -16,12 +17,36 @@ const wss = new WebSocket.Server({ port: PORT }, () => {
 // Iniciar escucha de PostgreSQL
 iniciarPostgreSQL(manejarNotificacionPG);
 
+// Detectar conexiones muertas (teléfonos sin red o suspendidos)
+const heartbeatInterval = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (ws.isAlive === false) {
+      return ws.terminate();
+    }
+    ws.isAlive = false;
+    ws.ping();
+  });
+}, HEARTBEAT_INTERVAL_MS);
+
 // Manejo de conexiones WebSocket
 wss.on("connection", (ws, req) => {
+  ws.isAlive = true;
+  ws.on("pong", () => {
+    ws.isAlive = true;
+  });
+
   const auth = autenticarConexion(req.url);
   const userData = { userId: auth.userId, rol: auth.rol };
 
   if (auth.autenticado && userData.userId) {
+    // Si ya había una sesión vieja abierta del mismo usuario, la cerramos
+    for (const [existingWs, existingData] of clients.entries()) {
+      if (String(existingData.userId) === String(userData.userId)) {
+        clients.delete(existingWs);
+        existingWs.terminate();
+      }
+    }
+
     console.log(
       `🟢 Cliente autenticado -> User ID: ${userData.userId} | Rol: ${userData.rol}`,
     );
@@ -75,4 +100,8 @@ wss.on("connection", (ws, req) => {
   ws.on("error", (error) => {
     console.error("Error en socket cliente:", error.message);
   });
+});
+
+wss.on("close", () => {
+  clearInterval(heartbeatInterval);
 });
