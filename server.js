@@ -3,7 +3,7 @@ const WebSocket = require("ws");
 
 const { autenticarConexion } = require("./utils/auth");
 const { clients, tareasPendientesPorUsuario } = require("./state/store");
-const { iniciarPostgreSQL } = require("./config/db");
+const { iniciarPostgreSQL, pool } = require("./config/db");
 const { manejarNotificacionPG } = require("./handlers/pgHandler");
 const { manejarMensajeUbicacion } = require("./handlers/ubicacionHandler");
 
@@ -14,10 +14,40 @@ const wss = new WebSocket.Server({ port: PORT }, () => {
   console.log(`\n🚀 Servidor WebSocket corriendo en ws://localhost:${PORT}`);
 });
 
+// Actualiza is_online en PostgreSQL y avisa en tiempo real a los administradores
+async function actualizarEstadoUsuario(userId, isOnline) {
+  if (!userId) return;
+  try {
+    await pool.query('UPDATE "User" SET is_online = $1 WHERE id = $2', [
+      isOnline,
+      userId,
+    ]);
+
+    const payload = JSON.stringify({
+      event: "estado_usuario_cambiado",
+      userId: String(userId),
+      is_online: isOnline,
+    });
+
+    for (const [clientWs, clientData] of clients.entries()) {
+      if (
+        clientWs.readyState === WebSocket.OPEN &&
+        clientData.rol === "admin"
+      ) {
+        clientWs.send(payload);
+      }
+    }
+  } catch (err) {
+    console.error(
+      `❌ Error actualizando is_online para User ID ${userId}:`,
+      err.message,
+    );
+  }
+}
+
 // Iniciar escucha de PostgreSQL
 iniciarPostgreSQL(manejarNotificacionPG);
 
-// Detectar conexiones muertas (teléfonos sin red o suspendidos)
 const heartbeatInterval = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (ws.isAlive === false) {
@@ -39,13 +69,15 @@ wss.on("connection", (ws, req) => {
   const userData = { userId: auth.userId, rol: auth.rol };
 
   if (auth.autenticado && userData.userId) {
-    // Si ya había una sesión vieja abierta del mismo usuario, la cerramos
     for (const [existingWs, existingData] of clients.entries()) {
       if (String(existingData.userId) === String(userData.userId)) {
         clients.delete(existingWs);
         existingWs.terminate();
       }
     }
+
+    clients.set(ws, userData);
+    actualizarEstadoUsuario(userData.userId, true);
 
     console.log(
       `🟢 Cliente autenticado -> User ID: ${userData.userId} | Rol: ${userData.rol}`,
@@ -71,14 +103,13 @@ wss.on("connection", (ws, req) => {
       tareasPendientesPorUsuario.set(userData.userId, 0);
     }
   } else {
+    clients.set(ws, userData);
     console.log(
       auth.error
         ? `⚠️ Token inválido: ${auth.error}`
         : "ℹ️ Cliente conectado sin token JWT.",
     );
   }
-
-  clients.set(ws, userData);
 
   // Enrutador de mensajes entrantes
   ws.on("message", (rawMessage) => {
@@ -95,6 +126,16 @@ wss.on("connection", (ws, req) => {
       `🔴 Cliente (User ID: ${userData.userId ?? "desconocido"}) desconectado.`,
     );
     clients.delete(ws);
+
+    // Solo marcar false si no quedó ninguna otra conexión abierta del mismo usuario
+    if (userData.userId) {
+      const sigueConectado = Array.from(clients.values()).some(
+        (c) => String(c.userId) === String(userData.userId),
+      );
+      if (!sigueConectado) {
+        actualizarEstadoUsuario(userData.userId, false);
+      }
+    }
   });
 
   ws.on("error", (error) => {
