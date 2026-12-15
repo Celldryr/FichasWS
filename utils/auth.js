@@ -4,6 +4,7 @@ const JWT_SECRET = process.env.JWT_SECRET || "tu_clave_jwt_secreta";
 
 function autenticarConexion(reqUrl) {
   const urlParams = new URLSearchParams(reqUrl.split("?")[1]);
+  // console.log(urlParams);
   const token = urlParams.get("token");
 
   if (!token) {
@@ -19,10 +20,16 @@ function autenticarConexion(reqUrl) {
       decoded.role ||
       decoded.rol ||
       "tecnico";
-
+    // const username = String(decoded.username);
     return { userId, rol, autenticado: true };
   } catch (err) {
-    return { userId: null, rol: null, autenticado: false, error: err.message };
+    return {
+      userId: null,
+      rol: null,
+      autenticado: false,
+      error: err.message,
+      // username: err.message,
+    };
   }
 }
 

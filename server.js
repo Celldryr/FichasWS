@@ -66,7 +66,10 @@ wss.on("connection", (ws, req) => {
   });
 
   const auth = autenticarConexion(req.url);
-  const userData = { userId: auth.userId, rol: auth.rol };
+  const userData = {
+    userId: auth.userId,
+    rol: auth.rol,
+  };
 
   if (auth.autenticado && userData.userId) {
     for (const [existingWs, existingData] of clients.entries()) {
