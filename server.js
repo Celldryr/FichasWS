@@ -14,7 +14,6 @@ const wss = new WebSocket.Server({ port: PORT }, () => {
   console.log(`\n🚀 Servidor WebSocket corriendo en ws://localhost:${PORT}`);
 });
 
-// Actualiza is_online en PostgreSQL y avisa en tiempo real a los administradores
 async function actualizarEstadoUsuario(userId, isOnline) {
   if (!userId) return;
   try {
@@ -72,18 +71,23 @@ wss.on("connection", (ws, req) => {
   };
 
   if (auth.autenticado && userData.userId) {
-    for (const [existingWs, existingData] of clients.entries()) {
-      if (String(existingData.userId) === String(userData.userId)) {
-        clients.delete(existingWs);
-        existingWs.terminate();
-      }
-    }
+    const yaEstabaConectado = Array.from(clients.values()).some(
+      (c) => String(c.userId) === String(userData.userId),
+    );
 
     clients.set(ws, userData);
-    actualizarEstadoUsuario(userData.userId, true);
+
+    // Solo actualiza la BD y notifica a los admins si es la primera sesión abierta
+    if (!yaEstabaConectado) {
+      actualizarEstadoUsuario(userData.userId, true);
+    }
+
+    const totalSesiones = Array.from(clients.values()).filter(
+      (c) => String(c.userId) === String(userData.userId),
+    ).length;
 
     console.log(
-      `🟢 Cliente autenticado -> User ID: ${userData.userId} | Rol: ${userData.rol}`,
+      `🟢 Cliente autenticado -> User ID: ${userData.userId} | Rol: ${userData.rol} (Sesiones: ${totalSesiones})`,
     );
 
     const totalNuevas = tareasPendientesPorUsuario.get(userData.userId) || 0;
@@ -125,19 +129,25 @@ wss.on("connection", (ws, req) => {
   });
 
   ws.on("close", () => {
-    console.log(
-      `🔴 Cliente (User ID: ${userData.userId ?? "desconocido"}) desconectado.`,
-    );
     clients.delete(ws);
 
-    // Solo marcar false si no quedó ninguna otra conexión abierta del mismo usuario
     if (userData.userId) {
-      const sigueConectado = Array.from(clients.values()).some(
+      const restantes = Array.from(clients.values()).filter(
         (c) => String(c.userId) === String(userData.userId),
-      );
-      if (!sigueConectado) {
+      ).length;
+
+      if (restantes === 0) {
+        console.log(
+          `🔴 Cliente (User ID: ${userData.userId}) desconectado totalmente.`,
+        );
         actualizarEstadoUsuario(userData.userId, false);
+      } else {
+        console.log(
+          `🟡 Una sesión de User ID: ${userData.userId} cerró. Quedan: ${restantes}`,
+        );
       }
+    } else {
+      console.log("🔴 Cliente desconocido desconectado.");
     }
   });
 
